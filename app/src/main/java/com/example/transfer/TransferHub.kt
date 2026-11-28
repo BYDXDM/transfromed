@@ -17,7 +17,7 @@ enum class DownloadStatus { WAITING, RUNNING, DONE, FAILED }
 data class DownloadTask(
     val id: Long,
     val url: String,
-    val isAudio: Boolean,   // true=音频(M4A) false=视频(MP4)
+    val isAudio: Boolean,   // true=音频(MP3) false=视频(MP4)
     val fileName: String,
     val folderUri: String,  // SAF 目录树 URI（用于服务内创建输出文件）
     val cid: Long? = null,  // B站分P cid（null=默认P1）

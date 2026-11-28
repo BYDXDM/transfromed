@@ -35,6 +35,12 @@ data class ParseEndpointConfig(
 )
 
 object NetworkDownloader {
+    /**
+     * 最近一次下载失败的阶段：true=转码阶段失败（网络本身是好的，重下没有意义）。
+     * 任务由 DownloadService 单线程串行处理，用简单标志即可。
+     */
+    @Volatile internal var lastFailureWasTranscode = false
+
     // 下载代理（可空）：X/YouTube 等媒体 CDN 在部分网络不可直达，可配置
     // 局域网 HTTP 代理（如电脑上的 Clash 192.168.x.x:7890）转发下载流量
     @Volatile private var proxyHost: String? = null
@@ -1651,6 +1657,9 @@ object NetworkDownloader {
         isAudioStreamDirect: Boolean,
         onProgress: ((Float, String) -> Unit)? = null
     ): Boolean {
+        // 每次下载先把「失败阶段」清成未知：否则上一次转码失败留下的 true 会让
+        // 这次纯网络失败也被判定成「重试无意义」而直接放弃
+        lastFailureWasTranscode = false
         // 安全校验：解析得到的媒体直链同样必须指向公网 http(s) 地址
         if (!isPublicHttpUrl(mediaUrl)) {
             AppLogger.w(context, "媒体地址未通过安全校验，拒绝下载: $mediaUrl", "视频解析")
@@ -1713,7 +1722,7 @@ object NetworkDownloader {
 
                 if (isMp3 && contentType?.substringBefore(';')?.trim()?.lowercase() == "audio/mpeg") {
                     // 场景：直链本身就是真 MP3 文件，直接落盘保存原始字节，
-                    // 不再经过 MediaExtractor+MediaMuxer 重封装（MP3 轨道并非所有设备都支持封装进 MP4）。
+                    // 不再走解码→LAME 转码流程（省掉一次无谓的全量重编码）。
                     AppLogger.log(context, "检测到 audio/mpeg 直链，直接保存原始 MP3")
                     val written = openOutput()?.use { out ->
                         body.byteStream().use { input ->
@@ -1750,8 +1759,8 @@ object NetworkDownloader {
                                 )
                             }
                         }
-                        AppLogger.log(context, "视频文件下载完毕，正在提取音频为M4A文件...")
-                        onProgress?.invoke(0.85f, "视频下载完毕，开始音频封装 (85%)...")
+                        AppLogger.log(context, "视频文件下载完毕，正在转码为 MP3...")
+                        onProgress?.invoke(0.85f, "视频下载完毕，开始转码 MP3 (85%)...")
 
                         val success = convertMp4ToAudio(
                             context = context,
@@ -1760,13 +1769,15 @@ object NetworkDownloader {
                             onProgress = onProgress,
                             basePct = 0.85f,
                             pctRange = 0.15f,
-                            taskLabel = "封装M4A音频"
+                            taskLabel = "转码MP3"
                         )
                         if (success) {
                             onProgress?.invoke(1.0f, "音频处理保存完成 (100%)")
                             AppLogger.log(context, "媒体转码与保存完全成功!")
                         } else {
                             AppLogger.log(context, "音频提取转码过程失败")
+                            // 打上「转码失败」标记，上层重试器据此放弃重试（见 Converters.doVideoDownloadWithRetry）
+                            lastFailureWasTranscode = true
                         }
                         success
                     } finally {
@@ -1774,9 +1785,9 @@ object NetworkDownloader {
                     }
                 } else if (isMp3 && isAudioStreamDirect) {
                     // 场景：B站/YouTube 等纯音频 DASH 流（m4a/aac）。
-                    // 先下载到临时文件，再通过 MediaMuxer 封装为合法的 M4A/MP4 容器，
-                    // 避免直接保存原始 DASH 分段导致播放器无法识别。
-                    AppLogger.log(context, "检测到纯音频流(m4a/aac)，先下载再封装为 M4A 容器...")
+                    // 先下载到临时文件，再解码其音频轨并用 LAME 转码为 MP3，
+                    // 避免直接保存原始 DASH 分段（分片容器部分播放器识别不了）。
+                    AppLogger.log(context, "检测到纯音频流(m4a/aac)，先下载再转码为 MP3...")
                     val tempFile = File(context.cacheDir, "temp_audio_${System.currentTimeMillis()}.m4a")
                     try {
                         tempFile.outputStream().use { fileOut ->
@@ -1792,8 +1803,8 @@ object NetworkDownloader {
                                 )
                             }
                         }
-                        AppLogger.log(context, "纯音频下载完毕，正在封装为 M4A 容器...")
-                        onProgress?.invoke(0.85f, "音频下载完毕，开始封装 (85%)...")
+                        AppLogger.log(context, "纯音频下载完毕，正在转码为 MP3...")
+                        onProgress?.invoke(0.85f, "音频下载完毕，开始转码 MP3 (85%)...")
 
                         val success = convertMp4ToAudio(
                             context = context,
@@ -1802,32 +1813,18 @@ object NetworkDownloader {
                             onProgress = onProgress,
                             basePct = 0.85f,
                             pctRange = 0.15f,
-                            taskLabel = "封装M4A音频"
+                            taskLabel = "转码MP3"
                         )
                         if (success) {
-                            onProgress?.invoke(1.0f, "M4A 音频封装完成 (100%)")
-                            AppLogger.log(context, "纯音频流已成功封装为合法的 M4A 容器")
+                            onProgress?.invoke(1.0f, "MP3 转码完成 (100%)")
+                            AppLogger.log(context, "纯音频流已成功转码为 MP3 文件")
                             true
                         } else {
-                            AppLogger.log(context, "M4A 封装失败，尝试直接保存原始流...")
-                            // fallback: 直接保存原始流
-                            val written = openOutput()?.use { out ->
-                                tempFile.inputStream().use { input ->
-                                    copyStreamWithProgress(
-                                        input = input,
-                                        output = out,
-                                        contentLength = tempFile.length(),
-                                        basePct = 0.85f,
-                                        pctRange = 0.15f,
-                                        statusPrefix = "直接保存原始音频",
-                                        onProgress = onProgress
-                                    )
-                                }
-                            }
-                            if (written == null) return false
-                            onProgress?.invoke(1.0f, "原始音频已直接保存 (100%)")
-                            AppLogger.log(context, "已直接保存原始音频流（可能部分播放器不兼容）")
-                            true
+                            // 转码失败绝不降级保存原始流：否则会产出「后缀 mp3、内容 AAC」的假文件
+                            AppLogger.log(context, "MP3 转码失败，未写入输出文件，交由上层重试/清理")
+                            // 打上「转码失败」标记，上层重试器据此放弃重试（见 Converters.doVideoDownloadWithRetry）
+                            lastFailureWasTranscode = true
+                            false
                         }
                     } finally {
                         tempFile.delete()

@@ -125,7 +125,8 @@ fun HistoryItemRow(
                     val (badgeContainer, badgeContent) = when {
                         history.conversionType.contains("EPUB", ignoreCase = true) ->
                             MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                        history.conversionType.contains("M4A", ignoreCase = true) ->
+                        history.conversionType.contains("M4A", ignoreCase = true) ||
+                            history.conversionType.contains("MP3", ignoreCase = true) ->
                             MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
                         history.conversionType.contains("MP4", ignoreCase = true) ->
                             MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer

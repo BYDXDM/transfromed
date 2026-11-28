@@ -394,7 +394,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun startMp4Convert(treeUri: Uri) {
-        if (TransferHub.enqueueConversion("mp4", "MP4转M4A", mp4Uris, treeUri.toString())) {
+        if (TransferHub.enqueueConversion("mp4", "MP4转MP3", mp4Uris, treeUri.toString())) {
             viewModel.saveOutputDir("mp4", treeUri.toString())
             DownloadService.start(context)
             ensureNotificationPermission()
@@ -480,7 +480,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun startDownload(isAudio: Boolean) {
-        val ext = if (isAudio) "m4a" else "mp4"
+        val ext = if (isAudio) "mp3" else "mp4"
         val targetName = suggestFileName(
             videoUrl, ext,
             fileNameTitle(customVideoTitle, fetchedVideoTitle, selectedPage, biliPages)
@@ -747,7 +747,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SectionHeader(icon = Icons.Default.MusicNote, title = "批量 MP4 转 M4A 音频")
+                    SectionHeader(icon = Icons.Default.MusicNote, title = "批量 MP4 转 MP3")
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -859,7 +859,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                                 if (r.isNotEmpty()) {
                                     songResults = r
                                     showSongResults = true
-                                    songToast = "共 ${r.size} 个结果（来源: $usedSource），点选下载音频 (M4A)"
+                                    songToast = "共 ${r.size} 个结果（来源: $usedSource），点选下载音频 (MP3)"
                                 } else {
                                     songToast = "B站/YouTube 都未搜到歌曲，请换歌名或检查网络"
                                 }
@@ -1104,7 +1104,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("下载音频 (M4A)", maxLines = 1)
+                            Text("下载音频 (MP3)", maxLines = 1)
                         }
                     }
 
@@ -1313,7 +1313,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = "${if (task.isAudio) "M4A" else "MP4"}${if (task.cid != null) " · 分P" else ""} · ${task.message}",
+                                                    text = "${if (task.isAudio) "MP3" else "MP4"}${if (task.cid != null) " · 分P" else ""} · ${task.message}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
@@ -1331,7 +1331,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                                                         openFile(
                                                             context,
                                                             task.outputUri,
-                                                            if (task.isAudio) "下载音频(M4A)" else "下载视频(MP4)"
+                                                            if (task.isAudio) "下载音频(MP3)" else "下载视频(MP4)"
                                                         )
                                                     },
                                                     modifier = Modifier.size(32.dp)

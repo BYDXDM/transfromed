@@ -110,7 +110,7 @@ class DownloadService : Service() {
             AppLogger.w(this, "下载目录不可写: ${task.folderUri}", "下载队列")
             return false
         }
-        val mimeType = if (task.isAudio) "audio/mp4" else "video/mp4"
+        val mimeType = if (task.isAudio) "audio/mpeg" else "video/mp4"
         val docFile = docDir.createFile(mimeType, task.fileName)
         if (docFile == null) {
             TransferHub.updateTaskMessage(task.id, "无法在所选文件夹创建文件，请更换下载文件夹后重试")
@@ -139,7 +139,7 @@ class DownloadService : Service() {
         repository.insert(
             ConversionHistory(
                 fileName = task.fileName,
-                conversionType = if (task.isAudio) "下载音频(M4A)" else "下载视频(MP4)",
+                conversionType = if (task.isAudio) "下载音频(MP3)" else "下载视频(MP4)",
                 isSuccess = success,
                 outputUri = if (success) docFile.uri.toString() else null
             )
@@ -177,7 +177,7 @@ class DownloadService : Service() {
             val baseName = fileName.substringBeforeLast(".")
             val (mime, outName) = when (job.type) {
                 "epub" -> "text/plain" to "$baseName.txt"
-                "mp4" -> "audio/mp4" to "$baseName.m4a"
+                "mp4" -> "audio/mpeg" to "$baseName.mp3"
                 else -> "image/jpeg" to "$baseName.jpg"
             }
             val docFile = docDir.createFile(mime, outName)
@@ -215,20 +215,24 @@ class DownloadService : Service() {
             }
             val success = doConversionWithRetry(this, inputUri, docFile.uri) { ctx, inUri, outUri ->
                 when (job.type) {
+                    // 注意：这三处都必须传 basePct=0f / pctRange=1f。
+                    // 上面的 onProgress 已经做了一次 fileBasePct + pct * filePctRange 的缩放，
+                    // 若这里再把文件区间传下去就是缩放两次：第 2/3 个文件的进度会落在 33%~55%
+                    // 而不是 33%~66%，进度条卡顿甚至倒退。缩放只由 lambda 单独负责。
                     "epub" -> convertEpubToTxt(
                         context = ctx, inputUri = inUri, outputUri = outUri,
                         onProgress = onProgress,
-                        basePct = fileBasePct, pctRange = filePctRange, taskLabel = "EPUB解析"
+                        basePct = 0f, pctRange = 1f, taskLabel = "EPUB解析"
                     )
                     "mp4" -> convertMp4ToAudio(
                         context = ctx, inputUri = inUri, outputUri = outUri,
                         onProgress = onProgress,
-                        basePct = fileBasePct, pctRange = filePctRange, taskLabel = "音频提取"
+                        basePct = 0f, pctRange = 1f, taskLabel = "转码MP3"
                     )
                     else -> convertWebpToJpg(
                         context = ctx, inputUri = inUri, outputUri = outUri,
                         onProgress = onProgress,
-                        basePct = fileBasePct, pctRange = filePctRange, taskLabel = "WebP转JPG"
+                        basePct = 0f, pctRange = 1f, taskLabel = "WebP转JPG"
                     )
                 }
             }

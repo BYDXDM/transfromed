@@ -2,7 +2,6 @@ package com.example.transfer
 
 import android.content.Context
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.NetworkDownloader
 import com.example.utils.AppLogger
@@ -133,7 +132,7 @@ suspend fun doVideoDownloadWithRetry(
     cid: Long? = null,
     onProgress: ((Float, String) -> Unit)? = null
 ): Boolean {
-    val typeName = if (isAudio) "音频(M4A)" else "视频(MP4)"
+    val typeName = if (isAudio) "音频(MP3)" else "视频(MP4)"
     AppLogger.i(context, "开始解析与下载$typeName: $url${cid?.let { " (P cid=$it)" } ?: ""}", "视频解析")
     var retries = 0
     var success = false
@@ -141,6 +140,13 @@ suspend fun doVideoDownloadWithRetry(
         if (!currentCoroutineContext().isActive) break
         success = NetworkDownloader.downloadVideo(context, url, outputUri, isAudio, onProgress, cid)
         if (!success) {
+            // 转码阶段失败时网络本身是好的，重下整段音频再转一次只会再失败一次：
+            // 一首 4 分钟的歌白耗约 2 分钟和 3 倍流量，最后还报「重试3次」，完全误导用户。
+            // 这里直接 break，且不先 retries++，否则下面的日志会写成「重试 1/3」。
+            if (NetworkDownloader.lastFailureWasTranscode) {
+                AppLogger.e(context, "下载成功但转码失败，重试无效，已停止: $url", "视频解析")
+                break
+            }
             retries++
             if (retries < 3) {
                 AppLogger.w(context, "解析下载重试 ($retries/3): $url，等待 1.5 秒后重试...", "视频解析")
@@ -149,7 +155,11 @@ suspend fun doVideoDownloadWithRetry(
         }
     }
     if (!success) {
-        AppLogger.e(context, "解析下载彻底失败(重试3次): $url", "视频解析")
+        if (NetworkDownloader.lastFailureWasTranscode) {
+            AppLogger.e(context, "解析下载未成功：转码阶段失败（非网络问题，未做重试）: $url", "视频解析")
+        } else {
+            AppLogger.e(context, "解析下载彻底失败(重试3次): $url", "视频解析")
+        }
     } else {
         AppLogger.s(context, "解析下载成功: $url", "视频解析")
     }
@@ -257,9 +267,13 @@ internal fun extractChapterTitle(html: String): String? {
 }
 
 // ============================================================================
-// MP4 → M4A（提取音频轨并封装）
+// MP4/任意含音频轨容器 → MP3（解码为 PCM，再用 LAME 编码为真 MP3）
 // ============================================================================
 
+/**
+ * 保留旧函数名与签名，内部薄委托给 [encodeToMp3]：
+ * 调用方（NetworkDownloader / DownloadService）无需任何改动。
+ */
 suspend fun convertMp4ToAudio(
     context: Context,
     inputUri: Uri,
@@ -267,112 +281,12 @@ suspend fun convertMp4ToAudio(
     onProgress: ((Float, String) -> Unit)? = null,
     basePct: Float = 0f,
     pctRange: Float = 1f,
-    taskLabel: String = "音频提取"
-): Boolean {
-    return withContext(Dispatchers.IO) {
-        var pfd: ParcelFileDescriptor? = null
-        var outPfd: ParcelFileDescriptor? = null
-        var extractor: android.media.MediaExtractor? = null
-        var muxer: android.media.MediaMuxer? = null
-        try {
-            val contentResolver = context.contentResolver
-            pfd = contentResolver.openFileDescriptor(inputUri, "r") ?: return@withContext false
-            extractor = android.media.MediaExtractor()
-            extractor.setDataSource(pfd.fileDescriptor)
-
-            var audioTrackIndex = -1
-            var audioFormat: android.media.MediaFormat? = null
-
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(android.media.MediaFormat.KEY_MIME)
-                if (mime?.startsWith("audio/") == true) {
-                    audioTrackIndex = i
-                    audioFormat = format
-                    break
-                }
-            }
-
-            if (audioTrackIndex == -1 || audioFormat == null) {
-                AppLogger.log(context, "未找到可提取的音频轨道")
-                return@withContext false
-            }
-
-            extractor.selectTrack(audioTrackIndex)
-
-            val durationUs = if (audioFormat.containsKey(android.media.MediaFormat.KEY_DURATION)) {
-                audioFormat.getLong(android.media.MediaFormat.KEY_DURATION)
-            } else {
-                -1L
-            }
-
-            outPfd = contentResolver.openFileDescriptor(outputUri, "w") ?: return@withContext false
-
-            muxer = android.media.MediaMuxer(outPfd.fileDescriptor, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val muxerTrackIndex = muxer.addTrack(audioFormat)
-            muxer.start()
-
-            val maxChunkSize = if (audioFormat.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                val size = audioFormat.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)
-                if (size > 0) size else 1024 * 1024
-            } else {
-                1024 * 1024
-            }
-
-            val buffer = ByteBuffer.allocate(maxChunkSize)
-            val bufferInfo = android.media.MediaCodec.BufferInfo()
-            var processedChunks = 0L
-
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                buffer.clear()
-                val chunkSize = extractor.readSampleData(buffer, 0)
-                if (chunkSize < 0) {
-                    break
-                }
-                bufferInfo.size = chunkSize
-                bufferInfo.presentationTimeUs = extractor.sampleTime
-                bufferInfo.flags = extractor.sampleFlags
-                bufferInfo.offset = 0
-
-                muxer.writeSampleData(muxerTrackIndex, buffer, bufferInfo)
-                extractor.advance()
-
-                processedChunks++
-                if (processedChunks % 15 == 0L && onProgress != null) {
-                    val sampleTimeUs = bufferInfo.presentationTimeUs
-                    val localPct = if (durationUs > 0) {
-                        (sampleTimeUs.toFloat() / durationUs).coerceIn(0f, 1f)
-                    } else {
-                        (1f - Math.exp(-processedChunks.toDouble() / 800.0).toFloat()).coerceIn(0f, 0.98f)
-                    }
-                    val totalPct = basePct + (localPct * pctRange)
-                    val pctInt = (totalPct * 100).toInt().coerceIn(0, 100)
-                    onProgress(totalPct, "$taskLabel: $pctInt%")
-                }
-            }
-
-            if (onProgress != null) {
-                val totalPct = basePct + pctRange
-                val pctInt = (totalPct * 100).toInt().coerceIn(0, 100)
-                onProgress(totalPct, "$taskLabel: $pctInt%")
-            }
-
-            true
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            AppLogger.log(context, "提取音频过程失败: ${e.message}")
-            e.printStackTrace()
-            false
-        } finally {
-            try { muxer?.stop() } catch (e: Exception) {}
-            try { muxer?.release() } catch (e: Exception) {}
-            try { extractor?.release() } catch (e: Exception) {}
-            try { pfd?.close() } catch (e: Exception) {}
-            try { outPfd?.close() } catch (e: Exception) {}
-        }
-    }
-}
+    taskLabel: String = "转码MP3"
+): Boolean = encodeToMp3(
+    context = context, inputUri = inputUri, outputUri = outputUri,
+    bitrateKbps = 192,
+    onProgress = onProgress, basePct = basePct, pctRange = pctRange, taskLabel = taskLabel
+)
 
 // ============================================================================
 // WebP → JPG
