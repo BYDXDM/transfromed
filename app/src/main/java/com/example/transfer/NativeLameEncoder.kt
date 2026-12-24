@@ -16,6 +16,26 @@ internal object NativeLameBridge {
     external fun nativeEncodeInterleaved(handle: Long, pcm: ShortArray, samplesPerChannel: Int, out: ByteArray): Int
     external fun nativeFlush(handle: Long, out: ByteArray): Int
     external fun nativeClose(handle: Long)
+
+    external fun nativeCreateCancelToken(): Long
+    external fun nativeCancelToken(token: Long)
+    external fun nativeFreeCancelToken(token: Long)
+    external fun nativeCancelAllTranscodes()
+    external fun nativeTranscodeFd(
+        inputFd: Int,
+        outputFd: Int,
+        cancelToken: Long,
+        bitrateKbps: Int,
+        quality: Int,
+        progressArr: IntArray
+    ): LongArray
+
+
+    fun cancelAllTranscodes() {
+        if (isAvailable) {
+            try { nativeCancelAllTranscodes() } catch (_: Throwable) {}
+        }
+    }
 }
 
 /**

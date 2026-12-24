@@ -27,8 +27,8 @@ android {
     applicationId = "com.aistudio.converter.ebabcd"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.5.1"
+    versionCode = 10
+    versionName = "1.5.3"
 
     externalNativeBuild {
       cmake {

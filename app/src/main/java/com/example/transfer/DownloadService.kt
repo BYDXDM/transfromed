@@ -24,10 +24,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 前台传输服务：承载下载队列与批量转换的后台执行，
@@ -39,7 +43,8 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var workerJob: Job? = null
     private lateinit var repository: ConversionRepository
-    private var lastNotifUpdate = 0L
+    private val lastNotifUpdate = AtomicLong(0L)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var completionNotifId = NOTIF_PROGRESS_ID + 1
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -65,6 +70,7 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
+        NativeLameBridge.cancelAllTranscodes()
         workerJob?.cancel()
         workerJob = null
         if (instance === this) instance = null
@@ -80,9 +86,18 @@ class DownloadService : Service() {
         workerJob = scope.launch {
             try {
                 while (currentCoroutineContext().isActive) {
-                    if (!TransferHub.hasPendingWork()) break
-                    TransferHub.runWorkerLoop(::processDownload, ::processConversion)
-                    delay(300) // 小窗口避免入队与退出的竞态
+                    // 3 个下载任务并发（吃多核 CPU 与多路带宽），批量转换单独 1 路串行
+                    supervisorScope {
+                        val downloadWorkers = (1..MAX_CONCURRENT_DOWNLOADS).map {
+                            launch { runDownloadWorkerLoop() }
+                        }
+                        val conversionWorker = launch { runConversionWorkerLoop() }
+                        (downloadWorkers + conversionWorker).joinAll()
+                    }
+                    if (!TransferHub.hasPendingWork()) {
+                        delay(300) // 小窗口覆盖入队与退出之间的竞态
+                        if (!TransferHub.hasPendingWork()) break
+                    }
                 }
             } finally {
                 if (!TransferHub.hasPendingWork()) stopSelf()
@@ -90,8 +105,42 @@ class DownloadService : Service() {
         }
     }
 
+    private suspend fun runDownloadWorkerLoop() {
+        while (currentCoroutineContext().isActive) {
+            val task = TransferHub.claimNextDownloadTask() ?: break
+            try {
+                val ok = processDownload(task)
+                TransferHub.updateTask(task.id) {
+                    if (ok) it.copy(status = DownloadStatus.DONE, progress = 1f, message = "下载完成")
+                    else it.copy(status = DownloadStatus.FAILED, message = "下载失败")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                TransferHub.updateTask(task.id) {
+                    it.copy(status = DownloadStatus.FAILED, message = e.message ?: "下载异常")
+                }
+            }
+        }
+    }
+
+    private suspend fun runConversionWorkerLoop() {
+        while (currentCoroutineContext().isActive) {
+            val job = TransferHub.claimNextConversionJob() ?: break
+            TransferHub.setActive("批量转换 ${job.label}", 0f, "准备中...")
+            try {
+                processConversion(job)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 单个批量转换异常不终止其他 worker
+            }
+        }
+    }
+
     /** UI 取消按钮入口：取消当前任务并把运行中任务标记为失败。 */
     fun requestCancel() {
+        NativeLameBridge.cancelAllTranscodes()
         TransferHub.failRunningTasks("用户取消")
         TransferHub.clearActive()
         workerJob?.cancel()
@@ -119,8 +168,13 @@ class DownloadService : Service() {
         }
         val onProgress: (Float, String) -> Unit = { pct, status ->
             TransferHub.updateTaskProgress(task.id, pct, status)
-            TransferHub.setActive(null, pct, "[队列] ${task.fileName}: $status")
-            updateProgressNotification(pct, "[队列] ${task.fileName}: $status")
+            val running = TransferHub.tasks.value.filter { it.status == DownloadStatus.RUNNING }
+            val avgProgress = if (running.isNotEmpty()) {
+                (running.sumOf { it.progress.toDouble() } / running.size).toFloat()
+            } else pct
+            val summary = if (running.size > 1) "并发下载中 ${running.size} 项" else task.fileName
+            TransferHub.setActive("队列下载", avgProgress, "$summary：$status")
+            updateProgressNotification(avgProgress, "$summary：$status")
         }
         val success = doVideoDownloadWithRetry(
             context = this,
@@ -146,7 +200,7 @@ class DownloadService : Service() {
         )
         if (success) {
             showCompletionNotification("下载完成", task.fileName, docFile.uri, task.isAudio)
-            Toast.makeText(this, "✅ ${task.fileName} 下载完成", Toast.LENGTH_SHORT).show()
+            mainHandler.post { Toast.makeText(this, "✅ ${task.fileName} 下载完成", Toast.LENGTH_SHORT).show() }
         }
         return success
     }
@@ -307,8 +361,8 @@ class DownloadService : Service() {
 
     private fun updateProgressNotification(progress: Float, text: String) {
         val now = System.currentTimeMillis()
-        if (now - lastNotifUpdate < NOTIF_THROTTLE_MS) return
-        lastNotifUpdate = now
+        val last = lastNotifUpdate.get()
+        if (now - last < NOTIF_THROTTLE_MS || !lastNotifUpdate.compareAndSet(last, now)) return
         val pct = (progress.coerceIn(0f, 1f) * 100).toInt()
         val notification = progressBuilder()
             .setContentTitle("任务处理中")
@@ -364,6 +418,7 @@ class DownloadService : Service() {
         const val NOTIF_PROGRESS_ID = 1001
         const val ACTION_CANCEL = "com.example.transfer.ACTION_CANCEL"
         private const val NOTIF_THROTTLE_MS = 700L
+        private const val MAX_CONCURRENT_DOWNLOADS = 3
 
         @Volatile
         private var instance: DownloadService? = null
@@ -378,6 +433,7 @@ class DownloadService : Service() {
 
         /** UI 取消入口：无论服务是否存活都先把状态标记为失败。 */
         fun cancelAll(context: Context) {
+            NativeLameBridge.cancelAllTranscodes()
             TransferHub.failRunningTasks("用户取消")
             TransferHub.clearActive()
             instance?.requestCancel() ?: run {

@@ -823,7 +823,8 @@ object NetworkDownloader {
         outputUri: Uri,
         isMp3: Boolean,
         onProgress: ((Float, String) -> Unit)? = null,
-        cid: Long? = null
+        cid: Long? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         return withContext(Dispatchers.IO) {
             try {
@@ -839,13 +840,13 @@ object NetworkDownloader {
                 }
 
                 if (isBilibiliUrl(inputUrl)) {
-                    return@withContext downloadBilibiliMultiSource(context, inputUrl, outputUri, isMp3, onProgress, cid)
+                    return@withContext downloadBilibiliMultiSource(context, inputUrl, outputUri, isMp3, onProgress, cid, onTranscodeFailed)
                 } else if (inputUrl.contains("twitter.com") || inputUrl.contains("x.com")) {
-                    return@withContext downloadTwitterMultiSource(context, inputUrl, outputUri, isMp3, onProgress)
+                    return@withContext downloadTwitterMultiSource(context, inputUrl, outputUri, isMp3, onProgress, onTranscodeFailed)
                 } else if (inputUrl.contains("youtube.com") || inputUrl.contains("youtu.be") || inputUrl.contains("yt.be")) {
-                    return@withContext downloadYouTubeMultiSource(context, inputUrl, outputUri, isMp3, onProgress)
+                    return@withContext downloadYouTubeMultiSource(context, inputUrl, outputUri, isMp3, onProgress, onTranscodeFailed)
                 } else if (inputUrl.startsWith("http://") || inputUrl.startsWith("https://")) {
-                    return@withContext downloadDirectMediaUrl(context, inputUrl, outputUri, isMp3, onProgress)
+                    return@withContext downloadDirectMediaUrl(context, inputUrl, outputUri, isMp3, onProgress, onTranscodeFailed)
                 }
                 
                 AppLogger.log(context, "未能识别出支持的视频链接: $inputUrl")
@@ -864,7 +865,8 @@ object NetworkDownloader {
         rawUrl: String,
         outputUri: Uri,
         isMp3: Boolean,
-        onProgress: ((Float, String) -> Unit)? = null
+        onProgress: ((Float, String) -> Unit)? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         val resolvedUrl = resolveFinalUrl(rawUrl)
         onProgress?.invoke(0.10f, "正在连接网络服务 (10%)...")
@@ -875,7 +877,8 @@ object NetworkDownloader {
             outputUri = outputUri,
             isMp3 = isMp3,
             isAudioStreamDirect = false,
-            onProgress = onProgress
+            onProgress = onProgress,
+            onTranscodeFailed = onTranscodeFailed
         )
     }
 
@@ -1004,7 +1007,8 @@ object NetworkDownloader {
         outputUri: Uri,
         isMp3: Boolean,
         onProgress: ((Float, String) -> Unit)? = null,
-        cid: Long? = null
+        cid: Long? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         onProgress?.invoke(0.08f, "正在解析B站视频信息 (8%)...")
         AppLogger.log(context, "【B站】开始解析链接: $rawUrl${cid?.let { " (指定分P cid=$it)" } ?: ""}")
@@ -1206,7 +1210,8 @@ object NetworkDownloader {
             outputUri = outputUri,
             isMp3 = isMp3,
             isAudioStreamDirect = isAudioStreamDirect,
-            onProgress = onProgress
+            onProgress = onProgress,
+            onTranscodeFailed = onTranscodeFailed
         )
     }
 
@@ -1218,7 +1223,8 @@ object NetworkDownloader {
         rawUrl: String, 
         outputUri: Uri, 
         isMp3: Boolean,
-        onProgress: ((Float, String) -> Unit)? = null
+        onProgress: ((Float, String) -> Unit)? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         onProgress?.invoke(0.10f, "正在解析 X (Twitter) 媒体信息 (10%)...")
         AppLogger.log(context, "【X/Twitter】开始解析链接: $rawUrl")
@@ -1386,7 +1392,8 @@ object NetworkDownloader {
             outputUri = outputUri,
             isMp3 = isMp3,
             isAudioStreamDirect = false,
-            onProgress = onProgress
+            onProgress = onProgress,
+            onTranscodeFailed = onTranscodeFailed
         )
     }
 
@@ -1398,7 +1405,8 @@ object NetworkDownloader {
         rawUrl: String,
         outputUri: Uri,
         isMp3: Boolean,
-        onProgress: ((Float, String) -> Unit)? = null
+        onProgress: ((Float, String) -> Unit)? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         onProgress?.invoke(0.10f, "正在解析 YouTube 视频信息 (10%)...")
         AppLogger.log(context, "【YouTube】开始解析链接: $rawUrl")
@@ -1633,7 +1641,8 @@ object NetworkDownloader {
             outputUri = outputUri,
             isMp3 = isMp3,
             isAudioStreamDirect = isAudioStreamDirect,
-            onProgress = onProgress
+            onProgress = onProgress,
+            onTranscodeFailed = onTranscodeFailed
         )
     }
 
@@ -1648,7 +1657,8 @@ object NetworkDownloader {
         outputUri: Uri,
         isMp3: Boolean,
         isAudioStreamDirect: Boolean,
-        onProgress: ((Float, String) -> Unit)? = null
+        onProgress: ((Float, String) -> Unit)? = null,
+        onTranscodeFailed: () -> Unit = { lastFailureWasTranscode = true }
     ): Boolean {
         // 每次下载先把「失败阶段」清成未知：否则上一次转码失败留下的 true 会让
         // 这次纯网络失败也被判定成「重试无意义」而直接放弃
@@ -1770,7 +1780,7 @@ object NetworkDownloader {
                         } else {
                             AppLogger.log(context, "音频提取转码过程失败")
                             // 打上「转码失败」标记，上层重试器据此放弃重试（见 Converters.doVideoDownloadWithRetry）
-                            lastFailureWasTranscode = true
+                            onTranscodeFailed()
                         }
                         success
                     } finally {
@@ -1816,7 +1826,7 @@ object NetworkDownloader {
                             // 转码失败绝不降级保存原始流：否则会产出「后缀 mp3、内容 AAC」的假文件
                             AppLogger.log(context, "MP3 转码失败，未写入输出文件，交由上层重试/清理")
                             // 打上「转码失败」标记，上层重试器据此放弃重试（见 Converters.doVideoDownloadWithRetry）
-                            lastFailureWasTranscode = true
+                            onTranscodeFailed()
                             false
                         }
                     } finally {

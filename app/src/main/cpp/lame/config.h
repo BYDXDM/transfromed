@@ -296,7 +296,7 @@
 #define TIME_WITH_SYS_TIME 1
 
 /* faster log implementation with less but enough precission */
-/* #undef USE_FAST_LOG */
+#define USE_FAST_LOG 1
 
 /* Enable extensions on AIX 3, Interix.  */
 #ifndef _ALL_SOURCE

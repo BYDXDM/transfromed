@@ -361,6 +361,10 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
         return null
     }
 
+    /** 固定转换目录优先，其次各转换类型上次目录。 */
+    fun preferredConvertDir(type: String): Uri? =
+        usableSavedDir("fixed_convert") ?: usableSavedDir(type)
+
     fun takePersistable(uri: Uri) {
         try {
             context.contentResolver.takePersistableUriPermission(
@@ -390,7 +394,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun startEpubWithMemory() {
-        usableSavedDir("epub")?.let(::startEpubConvert) ?: epubSaver.launch(null)
+        preferredConvertDir("epub")?.let(::startEpubConvert) ?: epubSaver.launch(null)
     }
 
     fun startMp4Convert(treeUri: Uri) {
@@ -411,7 +415,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun startMp4WithMemory() {
-        usableSavedDir("mp4")?.let(::startMp4Convert) ?: mp4Saver.launch(null)
+        preferredConvertDir("mp4")?.let(::startMp4Convert) ?: mp4Saver.launch(null)
     }
 
     fun startWebpConvert(treeUri: Uri) {
@@ -432,7 +436,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun startWebpWithMemory() {
-        usableSavedDir("webp")?.let(::startWebpConvert) ?: webpSaver.launch(null)
+        preferredConvertDir("webp")?.let(::startWebpConvert) ?: webpSaver.launch(null)
     }
 
     // ===== 批量下载文件夹选择器 =====
@@ -465,7 +469,19 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
         }
     }
 
-    // 启动时恢复上次选择的下载文件夹（失效则清除记忆）
+    // ===== 固定转换输出文件夹（EPUB/MP4/WebP 批量转换共用，设置后不再每次弹选目录）=====
+    var fixedConvertDirUri by remember { mutableStateOf<String?>(null) }
+    var fixedConvertDirName by remember { mutableStateOf("") }
+    val fixedConvertDirPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let {
+            takePersistable(it)
+            viewModel.saveOutputDir("fixed_convert", it.toString())
+            fixedConvertDirUri = it.toString()
+            fixedConvertDirName = DocumentFile.fromTreeUri(context, it)?.name ?: "已选择文件夹"
+        }
+    }
+
+    // 启动时恢复上次选择的下载文件夹与固定转换文件夹（失效则清除记忆）
     LaunchedEffect(Unit) {
         val savedDir = viewModel.getOutputDir("dlqueue")
         if (savedDir != null) {
@@ -475,6 +491,15 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                 queueFolderName = DocumentFile.fromTreeUri(context, uri)?.name ?: "已选择文件夹"
             } else {
                 viewModel.clearOutputDir("dlqueue")
+            }
+        }
+        val savedFixed = viewModel.getOutputDir("fixed_convert")
+        if (savedFixed != null) {
+            if (folderUsable(savedFixed)) {
+                fixedConvertDirUri = savedFixed
+                fixedConvertDirName = DocumentFile.fromTreeUri(context, Uri.parse(savedFixed))?.name ?: "已选择文件夹"
+            } else {
+                viewModel.clearOutputDir("fixed_convert")
             }
         }
     }
@@ -700,6 +725,36 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SectionHeader(icon = Icons.Default.Folder, title = "固定转换文件夹")
+                    Text(
+                        text = if (fixedConvertDirUri != null) "📁 $fixedConvertDirName（转换默认直接存到这里）" else "未设置（设置后 EPUB / MP4 / WebP 转换直接存入该目录，不再每次选目录）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (fixedConvertDirUri != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { fixedConvertDirPicker.launch(null) }) {
+                            Text(if (fixedConvertDirUri != null) "更换固定目录" else "设置固定目录")
+                        }
+                        if (fixedConvertDirUri != null) {
+                            OutlinedButton(onClick = {
+                                viewModel.clearOutputDir("fixed_convert")
+                                fixedConvertDirUri = null
+                                fixedConvertDirName = ""
+                            }) { Text("清除") }
+                        }
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = SectionCardShape,
+                colors = CardDefaults.cardColors(containerColor = cardContainerColor)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -727,7 +782,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                             enabled = epubUris.isNotEmpty() && !isConverting,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (viewModel.getOutputDir("epub") != null) "转换到上次目录" else "选目录并转换")
+                            Text(if (fixedConvertDirUri != null) "转换到固定目录" else if (viewModel.getOutputDir("epub") != null) "转换到上次目录" else "选目录并转换")
                         }
                         OutlinedButton(
                             onClick = { epubSaver.launch(null) },
@@ -771,7 +826,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                             enabled = mp4Uris.isNotEmpty() && !isConverting,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (viewModel.getOutputDir("mp4") != null) "转换到上次目录" else "选目录并转换")
+                            Text(if (fixedConvertDirUri != null) "转换到固定目录" else if (viewModel.getOutputDir("mp4") != null) "转换到上次目录" else "选目录并转换")
                         }
                         OutlinedButton(
                             onClick = { mp4Saver.launch(null) },
@@ -815,7 +870,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                             enabled = webpUris.isNotEmpty() && !isConverting,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (viewModel.getOutputDir("webp") != null) "转换到上次目录" else "选目录并转换")
+                            Text(if (fixedConvertDirUri != null) "转换到固定目录" else if (viewModel.getOutputDir("webp") != null) "转换到上次目录" else "选目录并转换")
                         }
                         OutlinedButton(
                             onClick = { webpSaver.launch(null) },

@@ -54,14 +54,22 @@ class NativeMp3InstrumentedTest {
         val output = File(context.cacheDir, "it_bili_song.mp3")
         output.delete()
         var lastMsg = ""
+        val intermediateTranscodeMsgs = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
             val ok = NetworkDownloader.downloadVideo(
                 context = context,
                 url = "https://www.bilibili.com/video/BV1BZbSzZEGT",
                 outputUri = Uri.fromFile(output),
                 isMp3 = true,
-                onProgress = { _, msg -> lastMsg = msg }
+                onProgress = { pct, msg ->
+                    lastMsg = msg
+                    if (pct > 0.85f && pct < 0.999f) synchronized(intermediateTranscodeMsgs) {
+                        intermediateTranscodeMsgs.add(msg)
+                    }
+                }
             )
+            assertTrue("原生转码期间应有中间进度回调，避免进度条停在85%不动: $intermediateTranscodeMsgs",
+                intermediateTranscodeMsgs.isNotEmpty())
             assertTrue("B站 MP3 下载应成功（最后状态: $lastMsg）", ok)
             assertTrue("MP3 文件大小异常: ${output.length()}", output.length() > 4_000_000)
 

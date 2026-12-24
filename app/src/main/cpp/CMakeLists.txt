@@ -25,7 +25,7 @@ set(LAME_SOURCES
     ${LAME_DIR}/libmp3lame/version.c
 )
 
-add_library(lame_bridge SHARED ${LAME_SOURCES} lame_bridge.c)
+add_library(lame_bridge SHARED ${LAME_SOURCES} lame_bridge.c lame_pipeline.c)
 
 target_include_directories(lame_bridge PRIVATE
     ${LAME_DIR}
@@ -37,4 +37,4 @@ target_compile_definitions(lame_bridge PRIVATE HAVE_CONFIG_H LAME_LIBRARY_BUILD)
 
 target_compile_options(lame_bridge PRIVATE -O3 -fno-strict-aliasing -Wno-unused-function)
 
-target_link_libraries(lame_bridge PRIVATE log m)
+target_link_libraries(lame_bridge PRIVATE log m mediandk)

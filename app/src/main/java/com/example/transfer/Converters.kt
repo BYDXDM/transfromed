@@ -136,14 +136,18 @@ suspend fun doVideoDownloadWithRetry(
     AppLogger.i(context, "开始解析与下载$typeName: $url${cid?.let { " (P cid=$it)" } ?: ""}", "视频解析")
     var retries = 0
     var success = false
+    // 并发队列下多个任务同时跑，转码失败标记必须按本任务隔离，不能用全局共享变量
+    val transcodeFailed = java.util.concurrent.atomic.AtomicBoolean(false)
     while (retries < 3 && !success) {
         if (!currentCoroutineContext().isActive) break
-        success = NetworkDownloader.downloadVideo(context, url, outputUri, isAudio, onProgress, cid)
+        transcodeFailed.set(false)
+        success = NetworkDownloader.downloadVideo(
+            context, url, outputUri, isAudio, onProgress, cid,
+            onTranscodeFailed = { transcodeFailed.set(true) }
+        )
         if (!success) {
-            // 转码阶段失败时网络本身是好的，重下整段音频再转一次只会再失败一次：
-            // 一首 4 分钟的歌白耗约 2 分钟和 3 倍流量，最后还报「重试3次」，完全误导用户。
-            // 这里直接 break，且不先 retries++，否则下面的日志会写成「重试 1/3」。
-            if (NetworkDownloader.lastFailureWasTranscode) {
+            // 转码阶段失败时网络本身是好的，重下整段音频再转一次只会再失败一次
+            if (transcodeFailed.get()) {
                 AppLogger.e(context, "下载成功但转码失败，重试无效，已停止: $url", "视频解析")
                 break
             }
@@ -155,7 +159,7 @@ suspend fun doVideoDownloadWithRetry(
         }
     }
     if (!success) {
-        if (NetworkDownloader.lastFailureWasTranscode) {
+        if (transcodeFailed.get()) {
             AppLogger.e(context, "解析下载未成功：转码阶段失败（非网络问题，未做重试）: $url", "视频解析")
         } else {
             AppLogger.e(context, "解析下载彻底失败(重试3次): $url", "视频解析")

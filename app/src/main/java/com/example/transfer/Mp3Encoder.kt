@@ -27,7 +27,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.nio.ByteOrder
 import kotlin.math.exp
@@ -208,6 +213,85 @@ internal fun encodePcmToMp3(
 }
 
 /**
+ * 整文件原生双线程管道：一次 JNI 进入 C 层，解码喂料与 LAME 编码写盘并发执行。
+ * 失败返回 false 由调用方走兜底路径（输出文件会被兜底路径用 "wt" 重新截断写入）。
+ */
+private suspend fun runNativePipelineOnce(
+    context: Context,
+    inputUri: Uri,
+    outputUri: Uri,
+    bitrateKbps: Int,
+    onProgress: ((Float, String) -> Unit)?,
+    basePct: Float,
+    pctRange: Float,
+    taskLabel: String
+): Boolean {
+    val resolver = context.contentResolver
+    var inputPfd: ParcelFileDescriptor? = null
+    var outputPfd: ParcelFileDescriptor? = null
+    var cancelToken = 0L
+    val tokenLock = Any()
+    return try {
+        inputPfd = resolver.openFileDescriptor(inputUri, "r") ?: return false
+        outputPfd = resolver.openFileDescriptor(outputUri, "rwt") ?: return false
+        cancelToken = NativeLameBridge.nativeCreateCancelToken()
+        if (cancelToken == 0L) return false
+        val tokenForCallback = cancelToken
+        val handle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                synchronized(tokenLock) {
+                    if (cancelToken != 0L) NativeLameBridge.nativeCancelToken(cancelToken)
+                }
+            }
+        }
+        val progressArr = IntArray(1)
+        val res = coroutineScope {
+            val ticker = launch(Dispatchers.Default) {
+                var lastShown = -1
+                while (isActive) {
+                    val permille = progressArr[0]
+                    val pct10 = (permille / 10).coerceIn(0, 99)
+                    if (pct10 > lastShown && onProgress != null) {
+                        lastShown = pct10
+                        val totalPct = basePct + (permille / 1000f) * pctRange
+                        onProgress(totalPct, "$taskLabel: ${(totalPct * 100).toInt().coerceIn(0, 100)}%")
+                    }
+                    delay(150)
+                }
+            }
+            try {
+                NativeLameBridge.nativeTranscodeFd(inputPfd.fd, outputPfd.fd, tokenForCallback, bitrateKbps, 7, progressArr)
+            } finally {
+                ticker.cancel()
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val ok = res != null && res.size >= 6 && res[0] == 1L && res[3] > 0L
+        if (ok) {
+            AppLogger.log(
+                context,
+                "原生双线程转码完成: ${res[1]}Hz ${res[2]}声道，输出 ${res[4]} 字节，耗时 ${res[5]}ms"
+            )
+        }
+        ok
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLogger.log(context, "原生双线程转码异常: ${e.message}")
+        false
+    } finally {
+        try { inputPfd?.close() } catch (_: Exception) {}
+        try { outputPfd?.close() } catch (_: Exception) {}
+        synchronized(tokenLock) {
+            if (cancelToken != 0L) {
+                try { NativeLameBridge.nativeFreeCancelToken(cancelToken) } catch (_: Exception) {}
+                cancelToken = 0L
+            }
+        }
+    }
+}
+
+/**
  * 把 [inputUri] 里的音频轨解码成 PCM，再用 LAME 编成真正的 MP3 写入 [outputUri]。
  *
  * 任何失败都返回 false 并写日志，不向调用方抛异常（协程取消除外）。
@@ -222,6 +306,16 @@ suspend fun encodeToMp3(
     pctRange: Float = 1f,
     taskLabel: String = "转码 MP3"
 ): Boolean = withContext(Dispatchers.IO) {
+    if (NativeLameBridge.isAvailable) {
+        if (runNativePipelineOnce(context, inputUri, outputUri, bitrateKbps, onProgress, basePct, pctRange, taskLabel)) {
+            val totalPct = basePct + pctRange
+            onProgress?.invoke(totalPct, "$taskLabel: ${(totalPct * 100).toInt().coerceIn(0, 100)}%")
+            return@withContext true
+        }
+        currentCoroutineContext().ensureActive()
+        AppLogger.log(context, "原生双线程转码管道未完成，回退逐帧 Java 路径重试")
+    }
+
     var inputPfd: ParcelFileDescriptor? = null
     var extractor: MediaExtractor? = null
     var decoder: MediaCodec? = null

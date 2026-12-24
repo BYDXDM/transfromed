@@ -217,9 +217,32 @@ object TransferHub {
         persistTasks()
     }
 
+    /** 原子认领下一个等待中的下载任务（WAITING -> RUNNING），并发 worker 不会重复认领同一任务。 */
+    internal fun claimNextDownloadTask(): DownloadTask? {
+        var claimed: DownloadTask? = null
+        _tasks.update { current ->
+            val next = current.firstOrNull { it.status == DownloadStatus.WAITING }
+            claimed = next
+            if (next == null) current else current.map {
+                if (it.id == next.id) it.copy(status = DownloadStatus.RUNNING, progress = 0f, message = "准备下载...") else it
+            }
+        }
+        return claimed
+    }
+
+    /** 原子认领并移除队首批量转换任务。 */
+    internal fun claimNextConversionJob(): ConversionJob? {
+        var claimed: ConversionJob? = null
+        _conversionJobs.update { current ->
+            val next = current.firstOrNull()
+            claimed = next
+            if (next == null) current else current.filterNot { it.id == next.id }
+        }
+        return claimed
+    }
+
     /**
-     * 工作循环：依次消费批量转换与下载队列，没有待处理工作时返回。
-     * processDownload / processConversion 由前台服务提供（含重试与历史入库）。
+     * 工作循环：依次消费批量转换与下载队列，没有待处理工作时返回（保留供串行调用方/兼容使用）。
      */
     suspend fun runWorkerLoop(
         processDownload: suspend (DownloadTask) -> Boolean,
