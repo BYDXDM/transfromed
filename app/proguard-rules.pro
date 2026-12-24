@@ -29,3 +29,6 @@
 # javax.sound.sampled.AudioFormat（Android 上没有）。我们只用 mp3 包里的 Lame/Mp3StreamEncoder，
 # 从不加载 lowlevel 那套包装类，所以只是声明缺失、不会真的解析失败，抑制警告即可。
 -dontwarn javax.sound.sampled.**
+
+# 原生 LAME JNI 桥接：方法名与 C 导出符号绑定，不能被 R8 改名
+-keep class com.example.transfer.NativeLameBridge { *; }

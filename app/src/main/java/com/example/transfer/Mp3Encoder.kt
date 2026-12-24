@@ -227,6 +227,7 @@ suspend fun encodeToMp3(
     var decoder: MediaCodec? = null
     var outStream: java.io.OutputStream? = null
     var encoder: Mp3StreamEncoder? = null
+    var nativeEncoder: NativeLameEncoder? = null
     try {
         val resolver = context.contentResolver
         inputPfd = resolver.openFileDescriptor(inputUri, "r")
@@ -264,12 +265,13 @@ suspend fun encodeToMp3(
         // DocumentsProvider 实现里不截断，会留下旧文件尾巴变成坏 MP3），
         // 又避免自己 openFileDescriptor 后再包 FileOutputStream —— 那样同一个 fd 会被
         // 流和 pfd 各关一次，第二次关闭会以 EBADF 抛出来。
-        outStream = resolver.openOutputStream(outputUri, "wt")
-        if (outStream == null) {
+        val rawOut = resolver.openOutputStream(outputUri, "wt")
+        if (rawOut == null) {
             AppLogger.log(context, "MP3 转码失败: 无法写入输出文件 $outputUri")
             return@withContext false
         }
-        val out = outStream
+        val out = java.io.BufferedOutputStream(rawOut, 256 * 1024)
+        outStream = out
 
         val dec = MediaCodec.createDecoderByType(mime)
         decoder = dec
@@ -287,11 +289,12 @@ suspend fun encodeToMp3(
         var writtenBytes = 0L
         var leftScratch = IntArray(0)
         var rightScratch = IntArray(0)
+        var interleavedScratch = ShortArray(0)
 
         // 采样率/声道数以解码器实际输出格式为准，不能硬编码；第一个输出缓冲前必定先收到 FORMAT_CHANGED。
         // 返回 false 表示「格式不可编码」，调用方必须据此退出并返回失败，不能当作已处理过继续跑。
         fun applyOutputFormat(): Boolean {
-            if (encoder != null) return true
+            if (encoder != null || nativeEncoder != null) return true
             val format = dec.outputFormat
             sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             // 先读原始声道数再校验：以前用 coerceIn(1, 2) 把 5.1 直接当立体声，
@@ -325,9 +328,24 @@ suspend fun encodeToMp3(
                         "（合法范围 ${allowedBitrates.first}..${allowedBitrates.last}kbps），改用 ${effectiveBitrate}kbps"
                 )
             }
-            encoder = Mp3StreamEncoder(sampleRate, channels, effectiveBitrate) { bytes ->
-                out.write(bytes)
-                writtenBytes += bytes.size
+            if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT && NativeLameBridge.isAvailable) {
+                try {
+                    nativeEncoder = NativeLameEncoder(sampleRate, channels, effectiveBitrate) { bytes ->
+                        out.write(bytes)
+                        writtenBytes += bytes.size
+                    }
+                    AppLogger.log(context, "MP3 编码器: 原生 LAME (libmp3lame)")
+                } catch (e: Exception) {
+                    AppLogger.log(context, "原生 LAME 初始化失败，回退 jump3r: ${e.message}")
+                    nativeEncoder = null
+                }
+            }
+            if (nativeEncoder == null) {
+                encoder = Mp3StreamEncoder(sampleRate, channels, effectiveBitrate) { bytes ->
+                    out.write(bytes)
+                    writtenBytes += bytes.size
+                }
+                AppLogger.log(context, "MP3 编码器: 纯 Java jump3r（回退）")
             }
             return true
         }
@@ -336,6 +354,7 @@ suspend fun encodeToMp3(
         var outputDone = false
         var formatUnsupported = false
         var idleAfterEos = 0
+        var lastProgressAtMs = 0L
         while (!outputDone) {
             currentCoroutineContext().ensureActive()
             if (!inputDone) {
@@ -353,7 +372,8 @@ suspend fun encodeToMp3(
                 }
             }
 
-            when (val outIndex = dec.dequeueOutputBuffer(bufferInfo, 10_000L)) {
+            val outIndex = dec.dequeueOutputBuffer(bufferInfo, 10_000L)
+            when (outIndex) {
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     // while 里不能直接 return，所以用标志位 + break 退出后再统一返回 false
                     if (!applyOutputFormat()) {
@@ -380,7 +400,7 @@ suspend fun encodeToMp3(
                             outBuffer.position(bufferInfo.offset)
                             outBuffer.limit(bufferInfo.offset + bufferInfo.size)
                             outBuffer.order(ByteOrder.LITTLE_ENDIAN)
-                            if (encoder == null && !applyOutputFormat()) {
+                            if (encoder == null && nativeEncoder == null && !applyOutputFormat()) {
                                 // 惰性初始化这条路径同样可能判出多声道，必须退出循环而不是继续算下标
                                 formatUnsupported = true
                                 break
@@ -388,28 +408,38 @@ suspend fun encodeToMp3(
                             val bytesPerSample = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
                             val samples = bufferInfo.size / (bytesPerSample * channels)
                             if (samples > 0) {
-                                if (leftScratch.size < samples) {
-                                    leftScratch = IntArray(samples)
-                                    rightScratch = IntArray(samples)
-                                }
-                                if (bytesPerSample == 4) {
-                                    val floats = outBuffer.asFloatBuffer()
-                                    for (i in 0 until samples) {
-                                        leftScratch[i] = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
-                                        if (channels == 2) {
-                                            rightScratch[i] = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
+                                val ne = nativeEncoder
+                                if (ne != null && bytesPerSample == 2) {
+                                    val totalShorts = samples * channels
+                                    if (interleavedScratch.size < totalShorts) interleavedScratch = ShortArray(totalShorts)
+                                    outBuffer.asShortBuffer().get(interleavedScratch, 0, totalShorts)
+                                    ne.write(interleavedScratch, samples)
+                                } else {
+                                    if (leftScratch.size < samples) {
+                                        leftScratch = IntArray(samples)
+                                        rightScratch = IntArray(samples)
+                                    }
+                                    if (bytesPerSample == 4) {
+                                        val floats = outBuffer.asFloatBuffer()
+                                        for (i in 0 until samples) {
+                                            leftScratch[i] = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
+                                            if (channels == 2) {
+                                                rightScratch[i] = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
+                                            }
+                                        }
+                                    } else {
+                                        val shorts = outBuffer.asShortBuffer()
+                                        for (i in 0 until samples) {
+                                            leftScratch[i] = shorts.get().toInt()
+                                            if (channels == 2) rightScratch[i] = shorts.get().toInt()
                                         }
                                     }
-                                } else {
-                                    val shorts = outBuffer.asShortBuffer()
-                                    for (i in 0 until samples) {
-                                        leftScratch[i] = shorts.get().toInt()
-                                        if (channels == 2) rightScratch[i] = shorts.get().toInt()
-                                    }
+                                    encoder?.write(leftScratch, if (channels == 1) leftScratch else rightScratch, samples)
                                 }
-                                encoder?.write(leftScratch, if (channels == 1) leftScratch else rightScratch, samples)
                                 decodedSamples += samples
-                                if (onProgress != null && decodedSamples >= nextProgressAt) {
+                                val nowMs = System.currentTimeMillis()
+                                if (onProgress != null && decodedSamples >= nextProgressAt && nowMs - lastProgressAtMs >= 250L) {
+                                    lastProgressAtMs = nowMs
                                     val localPct = if (expectedSamples > 0) {
                                         (decodedSamples.toFloat() / expectedSamples).coerceIn(0f, 1f)
                                     } else {
@@ -434,7 +464,8 @@ suspend fun encodeToMp3(
         if (formatUnsupported) return@withContext false
 
         val mp3 = encoder
-        if (mp3 == null) {
+        val nativeMp3 = nativeEncoder
+        if (mp3 == null && nativeMp3 == null) {
             AppLogger.log(context, "MP3 转码失败: 解码器没有输出任何音频数据")
             return@withContext false
         }
@@ -444,7 +475,7 @@ suspend fun encodeToMp3(
             AppLogger.log(context, "MP3 转码失败: 解码器未产出任何 PCM 采样")
             return@withContext false
         }
-        mp3.finish()
+        if (nativeMp3 != null) nativeMp3.finish() else mp3!!.finish()
         out.flush()
         if (onProgress != null) {
             val totalPct = basePct + pctRange
@@ -468,6 +499,7 @@ suspend fun encodeToMp3(
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
         try { extractor?.release() } catch (_: Exception) {}
+        try { nativeEncoder?.close() } catch (_: Exception) {}
         try { encoder?.close() } catch (_: Exception) {}
         try { outStream?.flush() } catch (_: Exception) {}
         try { outStream?.close() } catch (_: Exception) {}

@@ -44,6 +44,36 @@ class BilibiliMediaSelectionTest {
     }
 
     @Test
+    fun `picks highest bandwidth dash audio regardless of array order`() {
+        val data = JSONObject(
+            """
+            {"dash":{"audio":[
+              {"id":30216,"bandwidth":65698,"baseUrl":"https://cdn.example/low-65k.m4a"},
+              {"id":30280,"bandwidth":184052,"baseUrl":"https://cdn.example/high-184k.m4a"},
+              {"id":30232,"bandwidth":82687,"baseUrl":"https://cdn.example/mid-82k.m4a"}
+            ]}}
+            """.trimIndent()
+        )
+        val selection = NetworkDownloader.selectBilibiliMedia(data, isMp3 = true)
+        assertEquals("https://cdn.example/high-184k.m4a", selection.mediaUrl)
+        assertTrue(selection.isAudioStreamDirect)
+    }
+
+    @Test
+    fun `skips invalid urls when picking highest bandwidth dash audio`() {
+        val data = JSONObject(
+            """
+            {"dash":{"audio":[
+              {"id":30280,"bandwidth":184052,"baseUrl":"javascript:bad"},
+              {"id":30232,"bandwidth":82687,"baseUrl":"","backupUrl":["https://cdn.example/backup.m4a"]}
+            ]}}
+            """.trimIndent()
+        )
+        val selection = NetworkDownloader.selectBilibiliMedia(data, isMp3 = true)
+        assertEquals("https://cdn.example/backup.m4a", selection.mediaUrl)
+    }
+
+    @Test
     fun `rejects non-http media urls`() {
         val data = JSONObject("""
             {"durl":[{"url":"javascript:bad"}],"dash":{"video":[{"baseUrl":"file:///bad"}]}}

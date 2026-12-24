@@ -959,14 +959,25 @@ object NetworkDownloader {
         if (isMp3) {
             val audio = data.optJSONObject("dash")?.optJSONArray("audio")
             if (audio != null) {
+                // B站返回的 audio 数组顺序不固定（实测常为 30216/30232/30280 或反过来），
+                // 盲取第 0 个经常拿到 65kbps 低音质流。按 bandwidth 选码率最高的一条。
+                var bestUrl: String? = null
+                var bestBandwidth = -1L
                 for (index in 0 until audio.length()) {
                     val item = audio.optJSONObject(index) ?: continue
                     val url = item.optString("baseUrl").ifBlank {
                         item.optJSONArray("backupUrl")?.optString(0).orEmpty()
                     }
-                    if ((url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))) {
-                        return BilibiliMediaSelection(url, true)
+                    if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                        val bw = item.optLong("bandwidth", 0L)
+                        if (bw > bestBandwidth) {
+                            bestBandwidth = bw
+                            bestUrl = url
+                        }
                     }
+                }
+                if (bestUrl != null) {
+                    return BilibiliMediaSelection(bestUrl, true)
                 }
             }
 
@@ -997,9 +1008,12 @@ object NetworkDownloader {
     ): Boolean {
         onProgress?.invoke(0.08f, "正在解析B站视频信息 (8%)...")
         AppLogger.log(context, "【B站】开始解析链接: $rawUrl${cid?.let { " (指定分P cid=$it)" } ?: ""}")
-        val resolvedUrl = resolveFinalUrl(rawUrl)
+        // 标准链接里已带 BV/av 号时无需先 GET 一遍视频网页拿跳转后 URL（方案1/2会自己请求页面/接口），
+        // 只有 b23.tv 短链等提取不出 ID 的情况才需要先解析最终 URL。
+        val bvidFromRaw = extractBvid(context, rawUrl)
+        val resolvedUrl = if (bvidFromRaw != null) rawUrl else resolveFinalUrl(rawUrl)
 
-        val bvid = extractBvid(context, resolvedUrl)
+        val bvid = bvidFromRaw ?: extractBvid(context, resolvedUrl)
         if (bvid == null) {
             AppLogger.log(context, "【B站】未能识别视频BVID，尝试直接网页流抓取...")
         } else {
@@ -1029,33 +1043,12 @@ object NetworkDownloader {
                         val playJson = JSONObject(match.groupValues[1])
                         val data = playJson.optJSONObject("data")
                         if (data != null) {
-                            if (isMp3 && data.has("dash")) {
-                                val dash = data.optJSONObject("dash")
-                                val audioArray = dash?.optJSONArray("audio")
-                                if (audioArray != null && audioArray.length() > 0) {
-                                    mediaUrl = audioArray.getJSONObject(0).optString("baseUrl")
-                                    if (mediaUrl.isNullOrEmpty()) {
-                                        val backup = audioArray.getJSONObject(0).optJSONArray("backupUrl")
-                                        if (backup != null && backup.length() > 0) {
-                                            mediaUrl = backup.getString(0)
-                                        }
-                                    }
-                                    if (!mediaUrl.isNullOrEmpty()) {
-                                        isAudioStreamDirect = true
-                                        AppLogger.log(context, "【B站-方案1】成功获取纯音频Dash流")
-                                    }
-                                }
-                            }
-
-                            if (mediaUrl.isNullOrEmpty()) {
-                                // Use the same policy as the official API. In MP4 mode this
-                                // deliberately rejects video-only DASH tracks with no audio.
-                                val selection = selectBilibiliMedia(data, isMp3)
-                                mediaUrl = selection.mediaUrl
-                                isAudioStreamDirect = selection.isAudioStreamDirect
-                                if (!mediaUrl.isNullOrEmpty()) {
-                                    AppLogger.log(context, "【B站-方案1】成功获取${if (isAudioStreamDirect) "DASH音频" else "durl合并媒体"}")
-                                }
+                            // 与官方 API 共用同一套选流策略（MP3 选最高码率 DASH 音频，MP4 仅选带声 durl）
+                            val selection = selectBilibiliMedia(data, isMp3)
+                            mediaUrl = selection.mediaUrl
+                            isAudioStreamDirect = selection.isAudioStreamDirect
+                            if (!mediaUrl.isNullOrEmpty()) {
+                                AppLogger.log(context, "【B站-方案1】成功获取${if (isAudioStreamDirect) "DASH纯音频流" else "durl合并媒体"}")
                             }
                         }
                     }

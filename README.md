@@ -11,7 +11,9 @@ transformed 桌面工具的 Android 版：EPUB→TXT、MP4→MP3、WebP→JPG �
 
 ## 技术栈
 
-Kotlin 2.2 + Jetpack Compose（BOM 2024.09）+ Room 2.7 + Retrofit/Moshi/OkHttp + KSP；AGP 9.1.1（CI 用 Gradle 9.3.1）；minSdk 24，targetSdk 36。当前 versionName 1.4.1（versionCode 6）。
+Kotlin 2.2 + Jetpack Compose（BOM 2024.09）+ Room 2.7 + Retrofit/Moshi/OkHttp + KSP；AGP 9.1.1（CI 用 Gradle 9.3.1）；minSdk 24，targetSdk 36。当前 versionName 1.5.1（versionCode 8）。
+
+- MP3 转码：优先使用内置原生 LAME 3.100（`app/src/main/cpp/`，CMake/NDK 编译为 `liblame_bridge.so`，源码随库附带 LGPL 许可证），加载失败时回退纯 Java jump3r；B 站纯音频按 `bandwidth` 选最高码率 DASH 流（不再盲取第 0 项的低码率流），标准 BV 链接省去一次冗余网页预请求。v1.5.1 在 MuMu 实测同一首 4:30 歌曲下歌全流程由约 39.4s 降至约 9s。
 
 ## 构建运行
 
