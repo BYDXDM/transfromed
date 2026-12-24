@@ -1,5 +1,6 @@
 name: Build APK
-on: [push, workflow_dispatch]
+# 仅手动触发（Actions 页面点 Run workflow），避免每次 push 代码都消耗工作流与邮件通知
+on: [workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
