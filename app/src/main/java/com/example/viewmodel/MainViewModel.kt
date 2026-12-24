@@ -44,10 +44,10 @@ enum class AppIconType(val aliasName: String, val displayName: String, val drawa
 }
 
 data class BackgroundSettings(
-    val type: BackgroundType = BackgroundType.DEFAULT_CUSTOM,
+    val type: BackgroundType = BackgroundType.DEFAULT,
     val customUriString: String? = null,
-    val dimAlpha: Float = 0.35f,
-    val cardAlpha: Float = 0.88f
+    val dimAlpha: Float = 0.45f,
+    val cardAlpha: Float = 1.0f
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -159,11 +159,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadBackgroundSettings(): BackgroundSettings {
-        val typeName = prefs.getString("bg_type", BackgroundType.DEFAULT_CUSTOM.name) ?: BackgroundType.DEFAULT_CUSTOM.name
-        val type = try { BackgroundType.valueOf(typeName) } catch (e: Exception) { BackgroundType.DEFAULT_CUSTOM }
+        val typeName = prefs.getString("bg_type", BackgroundType.DEFAULT.name) ?: BackgroundType.DEFAULT.name
+        var type = try { BackgroundType.valueOf(typeName) } catch (e: Exception) { BackgroundType.DEFAULT }
         val uri = prefs.getString("bg_uri", null)
-        val dim = prefs.getFloat("bg_dim", 0.35f)
-        val cardAlpha = prefs.getFloat("card_alpha", 0.88f)
+        // 旧版默认背景是内置风景图 DEFAULT_CUSTOM（且没有自定义 uri），统一迁移为干净的 DEFAULT
+        if (type == BackgroundType.DEFAULT_CUSTOM && uri.isNullOrBlank()) type = BackgroundType.DEFAULT
+        val dim = prefs.getFloat("bg_dim", 0.45f)
+        val cardAlpha = prefs.getFloat("card_alpha", 1.0f)
         return BackgroundSettings(
             type = type,
             customUriString = uri,
@@ -369,7 +371,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetAppearance(context: Context) {
-        val defaultBg = BackgroundSettings(BackgroundType.DEFAULT_CUSTOM)
+        val defaultBg = BackgroundSettings(BackgroundType.DEFAULT)
         _bgSettings.value = defaultBg
         _themeMode.value = ThemeMode.SYSTEM
 

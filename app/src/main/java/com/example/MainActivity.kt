@@ -114,6 +114,8 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     var webpUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var convertMode by remember { mutableIntStateOf(0) } // 0 MP4, 1 EPUB, 2 WebP
 
+    // 统一输入框：自动识别「链接」还是「搜歌」
+    var queryText by remember { mutableStateOf("") }
     // 链接解析状态
     var videoUrl by remember { mutableStateOf("") }
     var fetchedVideoTitle by remember { mutableStateOf<String?>(null) }
@@ -130,12 +132,27 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     var pendingDownloads by remember { mutableStateOf<List<PendingDownload>>(emptyList()) }
 
     // 搜歌状态（结果直接内嵌在下载 Tab，不再弹窗）
-    var songQuery by remember { mutableStateOf("") }
     var songResults by remember { mutableStateOf<List<NetworkDownloader.SongResult>>(emptyList()) }
     var isSongSearching by remember { mutableStateOf(false) }
     var songToast by remember { mutableStateOf("") }
     var selectedSongIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var downloadMode by remember { mutableIntStateOf(0) }
+
+    fun looksLikeLink(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return false
+        val lower = t.lowercase()
+        return lower.startsWith("http://") || lower.startsWith("https://") ||
+            lower.contains("bilibili.com") || lower.contains("b23.tv") ||
+            lower.contains("youtube.com") || lower.contains("youtu.be") ||
+            lower.contains("twitter.com") || lower.contains("x.com") ||
+            Regex("BV[a-zA-Z0-9]{10}").containsMatchIn(t)
+    }
+    val isLinkInput = looksLikeLink(queryText)
+
+    fun setQuery(raw: String) {
+        queryText = raw
+        videoUrl = if (looksLikeLink(raw)) NetworkDownloader.sanitizeUrlInput(raw) else ""
+    }
 
     LaunchedEffect(videoUrl) {
         if (videoUrl.isBlank()) {
@@ -191,8 +208,8 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
         sharedLink?.let { raw ->
             val clean = NetworkDownloader.sanitizeUrlInput(raw)
             if (clean.startsWith("http") && clean.isNotBlank()) {
+                queryText = clean
                 videoUrl = clean
-                downloadMode = 1
                 showSettingsPage = false
                 selectedTab = 0
                 Toast.makeText(context, "已从分享导入链接", Toast.LENGTH_SHORT).show()
@@ -439,7 +456,11 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     }
 
     fun doSongSearch() {
-        if (songQuery.isBlank()) {
+        if (isLinkInput) {
+            Toast.makeText(context, "这是视频链接，点下方 MP4 / MP3 下载", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (queryText.isBlank()) {
             Toast.makeText(context, "请输入歌名或歌手", Toast.LENGTH_SHORT).show()
             return
         }
@@ -447,10 +468,10 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
         coroutineScope.launch {
             isSongSearching = true
             try {
-                var r = NetworkDownloader.searchBilibiliMusic(context, songQuery.trim(), 8)
+                var r = NetworkDownloader.searchBilibiliMusic(context, queryText.trim(), 8)
                 var usedSource = "B站"
                 if (r.isEmpty()) {
-                    r = NetworkDownloader.searchYouTubeMusic(context, songQuery.trim(), 5)
+                    r = NetworkDownloader.searchYouTubeMusic(context, queryText.trim(), 5)
                     usedSource = "YouTube"
                 }
                 songResults = r
@@ -488,7 +509,9 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
             BackgroundType.PRESET_ABSTRACT_GLOW -> SafeImage(R.drawable.img_bg_abstract_glow_1785330326995, "炫彩极光背景", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             BackgroundType.PRESET_WARM_PASTEL -> SafeImage(R.drawable.img_bg_warm_pastel_1785330342798, "温暖柔和背景", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             BackgroundType.DEFAULT_CUSTOM -> SafeImage(R.drawable.bg_default_custom, "默认自定义背景", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            BackgroundType.DEFAULT -> { }
+            BackgroundType.DEFAULT -> {
+                Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+            }
         }
         if (bgSettings.type != BackgroundType.DEFAULT) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = bgSettings.dimAlpha)))
@@ -499,7 +522,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
             topBar = {
                 Surface(color = Color.Transparent) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (showSettingsPage) {
@@ -510,14 +533,15 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (showSettingsPage) "设置" else "Transformed",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
                                 text = when {
-                                    showSettingsPage -> "下载偏好、外观与高级选项"
-                                    selectedTab == 0 -> "搜歌一键下 MP3 · 链接解析下载"
-                                    selectedTab == 1 -> "批量格式转换 · 固定输出目录"
+                                    showSettingsPage -> "下载偏好与外观"
+                                    selectedTab == 0 -> "搜歌、下载一站搞定"
+                                    selectedTab == 1 -> "本地文件格式转换"
                                     else -> "下载与转换记录"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -525,8 +549,11 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                             )
                         }
                         if (!showSettingsPage) {
-                            IconButton(onClick = { showSettingsPage = true }) {
-                                Icon(Icons.Default.Settings, contentDescription = "设置", tint = MaterialTheme.colorScheme.primary)
+                            IconButton(
+                                onClick = { showSettingsPage = true },
+                                modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = "设置", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -549,25 +576,6 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                         } else if (selectedTab != 1 && isConverting && runningDl == 0) {
                             Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().clickable { selectedTab = 1 }) {
                                 Text("格式转换处理中 · 点击查看进度", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-                            }
-                        }
-                        if (selectedTab == 0) {
-                            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = if (queueFolderUri != null) "保存到：📁 $queueFolderName" else "保存到：未选择文件夹",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = { queueFolderPicker.launch(null) }) {
-                                        Text(if (queueFolderUri != null) "更换" else "选择")
-                                    }
-                                }
                             }
                         }
                         NavigationBar {
@@ -633,10 +641,21 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                 } else when (selectedTab) {
                     0 -> DownloadTabContent(
                         cardColor = cardContainerColor,
-                        mode = downloadMode,
-                        onModeChange = { downloadMode = it },
-                        songQuery = songQuery,
-                        onSongQueryChange = { songQuery = it },
+                        queryText = queryText,
+                        onQueryChange = { raw -> setQuery(raw) },
+                        onPaste = {
+                            try {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                if (text.isNotEmpty()) {
+                                    setQuery(text)
+                                    Toast.makeText(context, if (looksLikeLink(text)) "已识别链接" else "已填入", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "无法读取剪贴板", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        isLinkInput = isLinkInput,
                         isSongSearching = isSongSearching,
                         songToast = songToast,
                         onSearchSong = { doSongSearch() },
@@ -667,20 +686,6 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                                 }
                             }
                         },
-                        videoUrl = videoUrl,
-                        onVideoUrlChange = { input -> videoUrl = NetworkDownloader.sanitizeUrlInput(input) },
-                        onPasteUrl = {
-                            try {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                                if (text.isNotEmpty()) {
-                                    videoUrl = NetworkDownloader.sanitizeUrlInput(text)
-                                    Toast.makeText(context, "已提取链接", Toast.LENGTH_SHORT).show()
-                                }
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "无法读取剪贴板", Toast.LENGTH_SHORT).show()
-                            }
-                        },
                         isFetchingVideoTitle = isFetchingVideoTitle,
                         fetchedVideoTitle = fetchedVideoTitle,
                         customVideoTitle = customVideoTitle,
@@ -706,11 +711,12 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                         },
                         clipboardSuggestion = clipboardSuggestion,
                         onAcceptClipboard = {
-                            videoUrl = clipboardSuggestion ?: ""
-                            downloadMode = 1
+                            setQuery(clipboardSuggestion ?: "")
                             clipboardSuggestion = null
                         },
-                        onDismissClipboard = { clipboardSuggestion = null }
+                        onDismissClipboard = { clipboardSuggestion = null },
+                        folderName = if (queueFolderUri != null) queueFolderName else null,
+                        onPickFolder = { queueFolderPicker.launch(null) }
                     )
                     1 -> ConvertTabContent(
                         cardColor = cardContainerColor,
