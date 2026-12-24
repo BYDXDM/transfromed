@@ -19,7 +19,6 @@ android {
   externalNativeBuild {
     cmake {
       path = file("src/main/cpp/CMakeLists.txt")
-      version = "3.31.6"
     }
   }
   compileSdk { version = release(36) { minorApiLevel = 1 } }
