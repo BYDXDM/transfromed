@@ -290,37 +290,31 @@ fun DownloadTabContent(
                             }
                         }
                     } else {
-                        // 搜歌模式
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        // 搜歌模式：全宽大按钮 + 独立提示行，避免文案在窄列里断词
+                        Button(
+                            onClick = onSearchSong,
+                            enabled = queryText.isNotBlank() && !isSongSearching,
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
-                            Button(
-                                onClick = onSearchSong,
-                                enabled = queryText.isNotBlank() && !isSongSearching,
-                                modifier = Modifier.height(44.dp),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                if (isSongSearching) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("搜索中...")
-                                } else {
-                                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("搜索歌曲")
-                                }
+                            if (isSongSearching) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("搜索中...")
+                            } else {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("搜索歌曲")
                             }
-                            Text(
-                                text = if (songToast.isNotEmpty()) songToast else "B站优先 · 点结果右侧 MP3 直接下载",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
+                        Text(
+                            text = if (songToast.isNotEmpty()) songToast else "B站优先 · 点结果右侧 MP3 即可直接下载",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -861,7 +855,7 @@ private fun DateHeaderRow(timestamp: Long) {
 fun SettingsPageContent(
     cardColor: Color,
     themeMode: com.example.ui.theme.ThemeMode,
-    onToggleTheme: () -> Unit,
+    onThemeModeChange: (com.example.ui.theme.ThemeMode) -> Unit,
     videoQuality: Int,
     onQualityChange: (Int) -> Unit,
     biliSessdataBlank: Boolean,
@@ -876,20 +870,58 @@ fun SettingsPageContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SoftCard(color = cardColor) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionTitle(title = "外观与日志")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onToggleTheme, shape = RoundedCornerShape(12.dp)) {
-                        Text("主题：${themeMode.displayName}")
-                    }
-                    OutlinedButton(onClick = onOpenLogs, shape = RoundedCornerShape(12.dp)) {
-                        Icon(Icons.Default.Article, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("日志")
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionTitle(title = "外观")
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f), RoundedCornerShape(14.dp)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        com.example.ui.theme.ThemeMode.SYSTEM to "跟随系统",
+                        com.example.ui.theme.ThemeMode.LIGHT to "浅色模式",
+                        com.example.ui.theme.ThemeMode.DARK to "深色模式"
+                    ).forEach { (mode, label) ->
+                        val selected = themeMode == mode
+                        Surface(
+                            onClick = { onThemeModeChange(mode) },
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                            shadowElevation = if (selected) 1.dp else 0.dp
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
-                OutlinedButton(onClick = onOpenFullSettings, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                    Text("外观背景 / 图标 / SESSDATA / 解析源等完整设置")
+                Surface(
+                    onClick = onOpenFullSettings,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("个性化与高级设置", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("背景、图标、SESSDATA 与解析源", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    }
+                }
+                OutlinedButton(onClick = onOpenLogs, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Default.Article, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("查看运行日志")
                 }
             }
         }
@@ -898,9 +930,29 @@ fun SettingsPageContent(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionTitle(title = "下载偏好")
                 Text("B站视频画质（纯音频默认选最高码率音轨）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f), RoundedCornerShape(14.dp)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     listOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P").forEach { (qn, label) ->
-                        FilterChip(selected = videoQuality == qn, onClick = { onQualityChange(qn) }, label = { Text(label) })
+                        val selected = videoQuality == qn
+                        Surface(
+                            onClick = { onQualityChange(qn) },
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                            shadowElevation = if (selected) 1.dp else 0.dp
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
                 if (biliSessdataBlank) {

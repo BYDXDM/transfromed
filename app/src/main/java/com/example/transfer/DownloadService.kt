@@ -100,7 +100,10 @@ class DownloadService : Service() {
                     }
                 }
             } finally {
-                if (!TransferHub.hasPendingWork()) stopSelf()
+                if (!TransferHub.hasPendingWork()) {
+                    TransferHub.clearActive()
+                    stopSelf()
+                }
             }
         }
     }

@@ -11,10 +11,10 @@ transformed 桌面工具的 Android 版：EPUB→TXT、MP4→MP3、WebP→JPG �
 
 ## 技术栈
 
-Kotlin 2.2 + Jetpack Compose（BOM 2024.09）+ Room 2.7 + Retrofit/Moshi/OkHttp + KSP；AGP 9.1.1（CI 用 Gradle 9.3.1）；minSdk 24，targetSdk 36。当前 versionName 1.6.1（versionCode 12）。
+Kotlin 2.2 + Jetpack Compose（BOM 2024.09）+ Room 2.7 + Retrofit/Moshi/OkHttp + KSP；AGP 9.1.1（CI 用 Gradle 9.3.1）；minSdk 24，targetSdk 36。当前 versionName 1.6.2（versionCode 13）。
 
 - MP3 转码与并发：优先走原生 C 双线程管道（`lame_pipeline.c` 中 MediaCodec 解码喂料线程 + LAME 编码写盘线程并行，开启 `USE_FAST_LOG`、LAME q=7），保留中间进度回调与纯 Java jump3r 兜底；下载队列最多 3 任务并发认领执行（任务认领与失败标记线程安全）。
-- UI（v1.6.0 起，v1.6.1 精修）：底部三 Tab（下载 / 转换 / 历史）+ 右上角独立设置页；下载页单一输入框自动识别「搜歌」或「视频链接」，搜歌结果内嵌并支持单曲一键 MP3 / 多选批量下，队列进度紧跟输入区，保存目录胶囊页内可换；转换页统一固定输出目录 + 分段胶囊切换三种转换 + 大导入区；默认背景改为干净浅色底（`DEFAULT`），旧版默认风景图配置自动迁移，卡片不透明并采用靛蓝主色 + 青绿辅助的新配色。
+- UI（v1.6.0 起，v1.6.1 / v1.6.2 精修）：底部三 Tab（下载 / 转换 / 历史）+ 右上角独立设置页；下载页单一输入框自动识别「搜歌」或「视频链接」，搜歌结果内嵌并支持单曲一键 MP3 / 多选批量下，队列进度紧跟输入区，保存目录胶囊页内可换（v1.6.2 起显示最后两级路径如 `Music/2`）；转换页统一固定输出目录 + 分段胶囊切换三种转换 + 大导入区；默认背景为干净浅色底（`DEFAULT`），v1.6.2 补齐 `surfaceContainer*`/`surfaceTint` 中性色消除底部栏泛紫粉、设置页支持系统返回键（搜歌结果页返回先收起结果）、主题与画质切换改为分段胶囊并与高级设置入口整合、冷启动检测到恢复的未完成任务队列时自动拉起 `DownloadService` 续跑（修复重启后卡在「等待下载...」）、队列全部完成后清空 `activeTask`（修复完成后底部残留「格式转换处理中」横幅）。
 
 ## 构建运行
 

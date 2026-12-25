@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -88,6 +90,21 @@ private data class PendingDownload(
 
 private val IMAGE_SOURCE_EXTS = setOf(".webp", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".tif")
 
+internal fun formatFolderDisplay(treeDocumentId: String?, fallbackName: String?): String {
+    val fallback = fallbackName?.takeIf { it.isNotBlank() } ?: "已选择文件夹"
+    if (treeDocumentId.isNullOrBlank()) return fallback
+    val colon = treeDocumentId.indexOf(':')
+    if (colon < 0) return fallback
+    val volume = treeDocumentId.substring(0, colon)
+    if (volume != "primary") return fallback
+    val parts = treeDocumentId.substring(colon + 1).split('/').filter { it.isNotBlank() }
+    return when {
+        parts.isEmpty() -> "内部存储根目录"
+        parts.size >= 2 -> parts.takeLast(2).joinToString("/")
+        else -> "内部存储/${parts.first()}"
+    }
+}
+
 private fun fileNameTitle(
     customTitle: String,
     fetchedTitle: String?,
@@ -136,6 +153,13 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     var isSongSearching by remember { mutableStateOf(false) }
     var songToast by remember { mutableStateOf("") }
     var selectedSongIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler(enabled = showSettingsPage) { showSettingsPage = false }
+    BackHandler(enabled = !showSettingsPage && selectedTab == 0 && songResults.isNotEmpty()) {
+        songResults = emptyList()
+        songToast = ""
+        selectedSongIds = emptySet()
+    }
 
     fun looksLikeLink(raw: String): Boolean {
         val t = raw.trim()
@@ -240,6 +264,10 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
     LaunchedEffect(videoQuality, biliSessdata) { NetworkDownloader.updateVideoPreferences(videoQuality, biliSessdata) }
     LaunchedEffect(downloadProxy) { NetworkDownloader.updateProxy(downloadProxy) }
     LaunchedEffect(Unit) { viewModel.syncRetention(context) }
+    LaunchedEffect(Unit) {
+        // 冷启动恢复的持久化队列默认停在 WAITING，需主动拉起前台服务继续执行
+        if (TransferHub.hasPendingWork()) DownloadService.start(context)
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -381,11 +409,17 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
         return ok
     }
 
+    fun folderDisplayName(uri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val fallback = runCatching { DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
+        return formatFolderDisplay(docId, fallback)
+    }
+
     val queueFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let {
             takePersistable(it)
             queueFolderUri = it
-            queueFolderName = DocumentFile.fromTreeUri(context, it)?.name ?: "已选择文件夹"
+            queueFolderName = folderDisplayName(it)
             viewModel.saveOutputDir("dlqueue", it.toString())
             if (pendingDownloads.isNotEmpty()) {
                 var added = 0
@@ -401,7 +435,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
             takePersistable(it)
             viewModel.saveOutputDir("fixed_convert", it.toString())
             fixedConvertDirUri = it.toString()
-            fixedConvertDirName = DocumentFile.fromTreeUri(context, it)?.name ?: "已选择文件夹"
+            fixedConvertDirName = folderDisplayName(it)
         }
     }
 
@@ -411,14 +445,14 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
             if (folderUsable(savedDir)) {
                 val uri = Uri.parse(savedDir)
                 queueFolderUri = uri
-                queueFolderName = DocumentFile.fromTreeUri(context, uri)?.name ?: "已选择文件夹"
+                queueFolderName = folderDisplayName(uri)
             } else viewModel.clearOutputDir("dlqueue")
         }
         val savedFixed = viewModel.getOutputDir("fixed_convert")
         if (savedFixed != null) {
             if (folderUsable(savedFixed)) {
                 fixedConvertDirUri = savedFixed
-                fixedConvertDirName = DocumentFile.fromTreeUri(context, Uri.parse(savedFixed))?.name ?: "已选择文件夹"
+                fixedConvertDirName = folderDisplayName(Uri.parse(savedFixed))
             } else viewModel.clearOutputDir("fixed_convert")
         }
     }
@@ -578,7 +612,11 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                                 Text("格式转换处理中 · 点击查看进度", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                             }
                         }
-                        NavigationBar {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
                             NavigationBarItem(
                                 selected = selectedTab == 0,
                                 onClick = { selectedTab = 0 },
@@ -612,14 +650,7 @@ fun ConverterApp(modifier: Modifier = Modifier, viewModel: MainViewModel = viewM
                     SettingsPageContent(
                         cardColor = cardContainerColor,
                         themeMode = themeMode,
-                        onToggleTheme = {
-                            val nextMode = when (themeMode) {
-                                ThemeMode.SYSTEM -> ThemeMode.LIGHT
-                                ThemeMode.LIGHT -> ThemeMode.DARK
-                                ThemeMode.DARK -> ThemeMode.SYSTEM
-                            }
-                            viewModel.updateThemeMode(nextMode)
-                        },
+                        onThemeModeChange = { mode -> viewModel.updateThemeMode(mode) },
                         videoQuality = videoQuality,
                         onQualityChange = { qn ->
                             viewModel.setVideoQuality(qn)
