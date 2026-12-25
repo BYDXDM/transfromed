@@ -113,7 +113,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation("androidx.documentfile:documentfile:1.0.1")
   implementation("de.sciss:jump3r:1.0.5") // 纯 Java 的 LAME 移植，AOSP 的 MediaCodec 不提供 MP3 编码器
-  testImplementation("org.mockito:mockito-core:5.14.2")
+  testImplementation("org.mockito:mockito-core:5.25.0")
   // 纯 JVM 单测使用真实 org.json（Android SDK 的 org.json 是运行时桩，JVM 上会抛 not-mocked）
   testImplementation("org.json:json:20240303")
   testImplementation(libs.androidx.compose.ui.test.junit4)
